@@ -325,7 +325,7 @@
       text-transform: uppercase; color: #0e6b4d; background: rgba(53, 201, 151, 0.2);
       padding: 4px 12px; border-radius: 999px; margin-bottom: 10px;
     }
-    .letter-card h3 { font-family: var(--font-serif); font-size: 1.48rem; color: #9c1a49; margin-bottom: 10px; line-height: 1.12; }
+    .letter-card h3 { font-family: var(--font-serif); font-size: clamp(0.82rem, 4.4vw, 1.15rem); color: #9c1a49; margin-bottom: 10px; line-height: 1.12; letter-spacing: -0.035em; white-space: nowrap; }
     .letter-card p { font-size: 0.9rem; line-height: 1.66; min-height: 100px; white-space: pre-line; }
     .letter-card .sig { margin-top: 12px; font-size: 0.78rem; font-weight: 800; color: #9c1a49; }
     #letter-scratch {
@@ -356,14 +356,14 @@
       width: 132px; height: 20px; margin-top: -7px; border-radius: 9px 9px 16px 16px;
       background: linear-gradient(90deg, var(--rose), var(--gold), var(--mint));
     }
-    .globe-box.is-shaking { animation: globeShake 0.62s cubic-bezier(0.36, 0.07, 0.19, 0.97); }
+    .globe-box.is-shaking { animation: globeShake 1.35s cubic-bezier(0.36, 0.07, 0.19, 0.97); }
     @keyframes globeShake {
       0%,100% { transform: rotate(0deg) translateX(0); }
-      18% { transform: rotate(-8.5deg) translateX(-4px); }
-      36% { transform: rotate(7.5deg) translateX(4px); }
-      54% { transform: rotate(-5deg) translateX(-2px); }
-      72% { transform: rotate(3.5deg) translateX(1.5px); }
-      86% { transform: rotate(-1.5deg) translateX(-0.5px); }
+      18% { transform: rotate(-12deg) translateX(-5px); }
+      36% { transform: rotate(10.5deg) translateX(5px); }
+      54% { transform: rotate(-7deg) translateX(-3px); }
+      72% { transform: rotate(5deg) translateX(2px); }
+      86% { transform: rotate(-2deg) translateX(-1px); }
     }
     #globe-canvas { width: 100%; height: 100%; display: block; }
     .clear-meter {
@@ -565,6 +565,7 @@
   <div class="bg-mesh"></div>
   <div class="stage-flash" id="stage-flash"></div>
   <canvas id="sky-canvas" aria-hidden="true"></canvas>
+  <audio id="bg-music" src="/xmas.mp3" preload="auto" loop playsinline aria-hidden="true"></audio>
 
   <header class="top-bar">
     <div class="chip" id="brand-chip">Hesa</div>
@@ -658,7 +659,7 @@
         <p class="sub">Usap lapisan emas untuk membaca pesan.</p>
         <div class="letter-card" id="letter-card">
           <div class="letter-to" id="letter-to">Untuk Sahabat</div>
-          <h3>Selamat Natal 2026 &amp; Tahun Baru 2027</h3>
+          <h3>Selamat Natal dan Tahun Baru!</h3>
           <p id="letter-typewriter"></p>
           <div class="sig">— Hesa</div>
           <canvas id="letter-scratch"></canvas>
@@ -747,7 +748,7 @@
       return raw.replace(/[-_+]+/g, " ").trim().replace(/\b\w+/g, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
     }
     const RECIPIENT = resolveRecipient();
-    document.getElementById("brand-chip").textContent = RECIPIENT ? `Hesa untuk ${RECIPIENT}` : "Hesa";
+    document.getElementById("brand-chip").textContent = RECIPIENT ? `Dari Hesa Untuk ${RECIPIENT}` : "Dari Hesa";
     document.getElementById("letter-to").textContent = RECIPIENT ? `Untuk ${RECIPIENT}` : "Untuk Sahabat";
     if (RECIPIENT) {
       document.getElementById("opening-kicker").textContent = `Khusus untuk ${RECIPIENT}`;
@@ -769,21 +770,181 @@
       setTimeout(() => f.classList.remove("is-on"), 260);
     }
 
-    /* AUDIO (AUTO-ENABLED ON FIRST GESTURE) */
+    /* BACKGROUND MUSIC + INTERACTIVE AUDIO */
+    const bgMusic = document.getElementById("bg-music");
+    const BGM_NORMAL_VOLUME = 0.34;
+    const BGM_MELODY_VOLUME = 0.04; // Musik latar sangat pelan saat piano Jingle Bells dimainkan.
+    const BGM_FADE_SECONDS = 2.8; // Fade lebih panjang agar perubahan volume terasa halus.
     let audioCtx = null;
+    let bgMusicSource = null;
+    let bgMusicGain = null;
+    let bgMusicFadeFrame = 0;
+    let bgMusicLevel = 1;
+    let bgMusicFadeFrom = 1;
+    let bgMusicFadeTo = 1;
+    let bgMusicFadeStartedAt = 0;
+    let bgMusicFadeDurationMs = 0;
+
+    if (bgMusic) {
+      bgMusic.volume = BGM_NORMAL_VOLUME;
+      bgMusic.setAttribute("webkit-playsinline", "");
+    }
+
+    function currentBgmLevel() {
+      return cur === 1 ? BGM_MELODY_VOLUME : 1;
+    }
+
+    // Keep a time-based copy of the gain value so a new fade can continue
+    // smoothly from the exact point where an earlier fade was interrupted.
+    function getCurrentBgmLevel(now = performance.now()) {
+      if (!bgMusicFadeStartedAt || !bgMusicFadeDurationMs) return bgMusicLevel;
+      const progress = Math.max(0, Math.min(1, (now - bgMusicFadeStartedAt) / bgMusicFadeDurationMs));
+      const eased = progress * progress * (3 - 2 * progress);
+      const value = bgMusicFadeFrom + (bgMusicFadeTo - bgMusicFadeFrom) * eased;
+      if (progress >= 1) {
+        bgMusicLevel = bgMusicFadeTo;
+        bgMusicFadeStartedAt = 0;
+        bgMusicFadeDurationMs = 0;
+      }
+      return value;
+    }
+
+    function scheduleBgmGainCurve(from, to, duration) {
+      if (!bgMusicGain || !audioCtx) return;
+      const param = bgMusicGain.gain;
+      const now = audioCtx.currentTime;
+      try {
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(from, now);
+        if (duration <= 0.02 || Math.abs(to - from) < 0.0001) {
+          param.setValueAtTime(to, now + Math.max(0, duration));
+          return;
+        }
+        // A smoothstep curve avoids the perceptible level jump of a direct
+        // volume assignment and gives the fade a gentle start and finish.
+        const samples = new Float32Array(121);
+        for (let i = 0; i < samples.length; i++) {
+          const t = i / (samples.length - 1);
+          const eased = t * t * (3 - 2 * t);
+          samples[i] = from + (to - from) * eased;
+        }
+        param.setValueCurveAtTime(samples, now, duration);
+      } catch (_) {
+        // Compatibility fallback: still ramp instead of jumping directly.
+        try {
+          param.cancelScheduledValues(now);
+          param.setValueAtTime(from, now);
+          param.linearRampToValueAtTime(to, now + Math.max(0.02, duration));
+        } catch (_) {}
+      }
+    }
+
+    function setupBgMusicAudioGraph() {
+      if (!audioCtx || !bgMusic || bgMusicSource) return;
+      try {
+        bgMusicSource = audioCtx.createMediaElementSource(bgMusic);
+        bgMusicGain = audioCtx.createGain();
+        const initialLevel = getCurrentBgmLevel();
+        bgMusicGain.gain.setValueAtTime(initialLevel, audioCtx.currentTime);
+        bgMusicSource.connect(bgMusicGain);
+        bgMusicGain.connect(audioCtx.destination);
+        // Keep the media element at its base volume; GainNode handles stage fades.
+        bgMusic.volume = BGM_NORMAL_VOLUME;
+
+        if (bgMusicFadeStartedAt && bgMusicFadeDurationMs) {
+          const remaining = Math.max(0.02, (bgMusicFadeStartedAt + bgMusicFadeDurationMs - performance.now()) / 1000);
+          scheduleBgmGainCurve(initialLevel, bgMusicFadeTo, remaining);
+        }
+      } catch (_) {
+        bgMusicSource = null;
+        bgMusicGain = null;
+      }
+    }
+
+    function startBackgroundMusic() {
+      if (!bgMusic || (!bgMusic.paused && !bgMusic.ended)) return;
+      try {
+        // Called directly from the first user gesture as well as attempted on load.
+        // Browsers that block autoplay will allow play() from the opening button click.
+        const playRequest = bgMusic.play();
+        if (playRequest && typeof playRequest.catch === "function") {
+          playRequest.catch(() => {
+            // Autoplay may be blocked until the visitor taps/clicks the page.
+          });
+        }
+      } catch (_) {}
+    }
+
+    function runBgmFadeFrame(now) {
+      const level = getCurrentBgmLevel(now);
+      bgMusicLevel = level;
+      // Fallback for browsers without Web Audio routing support.
+      if (bgMusic && !bgMusicGain) {
+        try { bgMusic.volume = BGM_NORMAL_VOLUME * level; } catch (_) {}
+      }
+      if (bgMusicFadeStartedAt) {
+        bgMusicFadeFrame = requestAnimationFrame(runBgmFadeFrame);
+      } else {
+        bgMusicFadeFrame = 0;
+        bgMusicLevel = bgMusicFadeTo;
+      }
+    }
+
+    function setBackgroundMusicLevel(level, duration = BGM_FADE_SECONDS) {
+      if (!bgMusic) return;
+      const target = Math.max(0, Math.min(1, level));
+      const now = performance.now();
+      const from = getCurrentBgmLevel(now);
+      cancelAnimationFrame(bgMusicFadeFrame);
+      bgMusicFadeFrame = 0;
+      bgMusicLevel = from;
+      bgMusicFadeFrom = from;
+      bgMusicFadeTo = target;
+      bgMusicFadeStartedAt = now;
+      bgMusicFadeDurationMs = Math.max(0, duration * 1000);
+
+      if (bgMusicGain && audioCtx) {
+        scheduleBgmGainCurve(from, target, duration);
+      } else {
+        // Start at the interpolated current level; do not jump back to the base volume.
+        try { bgMusic.volume = BGM_NORMAL_VOLUME * from; } catch (_) {}
+      }
+      if (duration <= 0) {
+        bgMusicLevel = target;
+        bgMusicFadeStartedAt = 0;
+        bgMusicFadeDurationMs = 0;
+        if (!bgMusicGain) {
+          try { bgMusic.volume = BGM_NORMAL_VOLUME * target; } catch (_) {}
+        }
+        return;
+      }
+      bgMusicFadeFrame = requestAnimationFrame(runBgmFadeFrame);
+    }
+
+    function updateBackgroundMusicForStage(stageIndex) {
+      setBackgroundMusicLevel(stageIndex === 1 ? BGM_MELODY_VOLUME : 1);
+    }
+
     function unlockAudio() {
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
-        if (!audioCtx) audioCtx = new AC();
-        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+        if (AC) {
+          if (!audioCtx) audioCtx = new AC();
+          setupBgMusicAudioGraph();
+          if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+        }
       } catch (_) {}
+      // play() is invoked synchronously in the user-gesture handler,
+      // which is the reliable fallback when page-load autoplay is blocked.
+      startBackgroundMusic();
     }
+
     function bell(freq = 784, dur = 0.4, vol = 0.065) {
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!audioCtx && AC) audioCtx = new AC();
         if (!audioCtx) return;
+        setupBgMusicAudioGraph();
         if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
         const now = audioCtx.currentTime, osc = audioCtx.createOscillator(), g = audioCtx.createGain();
         osc.type = "triangle"; osc.frequency.setValueAtTime(freq, now);
@@ -792,6 +953,10 @@
         osc.connect(g); g.connect(audioCtx.destination); osc.start(now); osc.stop(now + dur + 0.05);
       } catch (_) {}
     }
+
+    // Attempt autoplay on load. If blocked, the first pointer/click gesture
+    // (especially "Buka Ceritanya") starts the same MP3 immediately.
+    startBackgroundMusic();
     document.addEventListener("pointerdown", unlockAudio, { passive: true });
 
     /* GYRO & TILT ENGINE (AUTO-ENABLED + POINTER FALLBACK) */
@@ -920,7 +1085,7 @@
         manualTiltX *= Math.pow(0.08, dt);
         manualTiltY *= Math.pow(0.08, dt);
       }
-      globeShakeEnergy = Math.max(0, globeShakeEnergy - dt * 1.35);
+      globeShakeEnergy = Math.max(0, globeShakeEnergy - dt * 0.85);
 
       skyCtx.clearRect(0, 0, sky.width, sky.height);
       const windX = tiltX * 76;
@@ -1563,6 +1728,7 @@
       steps[cur].classList.remove("is-active");
       cur = n;
       steps[cur].classList.add("is-active");
+      updateBackgroundMusicForStage(cur);
       dockTxt.textContent = `${String(cur + 1).padStart(2, "0")} / 07`;
       dockPct.textContent = `${Math.round((cur / 6) * 100)}%`;
       if (cur === 0) { lastCatchTime = performance.now(); spawnTimer = 0.38; }
@@ -1839,7 +2005,7 @@
     document.querySelectorAll(".bell-btn").forEach((btn) => {
       btn.addEventListener("pointerdown", () => {
         const id = btn.dataset.id;
-        bell(NOTE_FREQ[id], 0.32, 0.065);
+        bell(NOTE_FREQ[id], 0.42, 0.13);
         btn.classList.add("is-lit");
         setTimeout(() => btn.classList.remove("is-lit"), 140);
         if (guessPos >= MELODY_11.length) return;
@@ -1941,7 +2107,7 @@
         total++;
         if (img[i] < 128) clear++;
       }
-      if (total > 0 && clear / total >= 0.38) revealLetter();
+      if (total > 0 && clear / total >= 0.85) revealLetter();
     }
 
     function scratchAt(e, isStart = false) {
@@ -1956,7 +2122,7 @@
       lCtx.globalAlpha = 1;
       lCtx.fillStyle = "#000000";
       lCtx.strokeStyle = "#000000";
-      lCtx.lineWidth = 68;
+      lCtx.lineWidth = 40;
       lCtx.lineCap = "round";
       lCtx.lineJoin = "round";
 
@@ -2320,7 +2486,7 @@
         gCtx.beginPath(); gCtx.arc(gx, gy, 54, 0, Math.PI * 2); gCtx.fill();
 
         if (!gTilt.classList.contains("is-shaking")) {
-          gTilt.style.transform = `rotate(${(tiltX * 6.5).toFixed(2)}deg) translate(${(tiltX * 3).toFixed(1)}px, ${(tiltY * 2).toFixed(1)}px)`;
+          gTilt.style.transform = `perspective(720px) rotateX(${(-tiltY * 12).toFixed(2)}deg) rotateY(${(tiltX * 15).toFixed(2)}deg) rotateZ(${(tiltX * 8).toFixed(2)}deg) translate3d(${(tiltX * 4).toFixed(1)}px, ${(tiltY * 3).toFixed(1)}px, 0)`;
         }
       }
       requestAnimationFrame(loopGlobe);
@@ -2468,7 +2634,7 @@
       ctx.beginPath(); ctx.roundRect(pad, 74 * s, 440 * s, 62 * s, 999 * s); ctx.fill(); ctx.stroke();
       ctx.fillStyle = "#fffaf4"; ctx.font = `700 ${26 * s}px 'Plus Jakarta Sans', sans-serif`;
       ctx.textAlign = "left"; ctx.textBaseline = "middle";
-      ctx.fillText(RECIPIENT ? `FOR ${RECIPIENT.toUpperCase()}` : "FOR YOU", pad + 26 * s, 105 * s);
+      ctx.fillText(RECIPIENT ? `Untuk ${RECIPIENT}` : "Untuk Kamu", pad + 26 * s, 105 * s);
 
       ctx.fillStyle = "#f6d37a";
       ctx.beginPath(); ctx.roundRect(W - pad - 248 * s, 74 * s, 248 * s, 62 * s, 999 * s); ctx.fill();
