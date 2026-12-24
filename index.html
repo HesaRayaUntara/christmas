@@ -565,7 +565,7 @@
   <div class="bg-mesh"></div>
   <div class="stage-flash" id="stage-flash"></div>
   <canvas id="sky-canvas" aria-hidden="true"></canvas>
-  <audio id="bg-music" src="/xmas.mp3" preload="auto" loop playsinline aria-hidden="true"></audio>
+  <audio id="bg-music" src="/xmas.mp3" preload="auto" autoplay loop playsinline aria-hidden="true"></audio>
 
   <header class="top-bar">
     <div class="chip" id="brand-chip">Hesa</div>
@@ -861,18 +861,24 @@
       }
     }
 
-    function startBackgroundMusic() {
+    function startBackgroundMusic(fromUserGesture = false) {
       if (!bgMusic || (!bgMusic.paused && !bgMusic.ended)) return;
       try {
-        // Called directly from the first user gesture as well as attempted on load.
-        // Browsers that block autoplay will allow play() from the opening button click.
+        // On page load this is only an autoplay attempt; audible autoplay may be
+        // denied by the browser. On the first user gesture, call play() directly
+        // and synchronously inside that gesture handler so the browser can unlock it.
         const playRequest = bgMusic.play();
         if (playRequest && typeof playRequest.catch === "function") {
           playRequest.catch(() => {
-            // Autoplay may be blocked until the visitor taps/clicks the page.
+            // Expected when the browser blocks audible autoplay before interaction.
+            if (fromUserGesture) {
+              bgMusic.dataset.playbackBlocked = "true";
+            }
           });
         }
-      } catch (_) {}
+      } catch (_) {
+        if (fromUserGesture) bgMusic.dataset.playbackBlocked = "true";
+      }
     }
 
     function runBgmFadeFrame(now) {
@@ -926,17 +932,22 @@
     }
 
     function unlockAudio() {
+      // Start the MP3 first, directly in the user's pointer/click gesture.
+      // This is the reliable audible-start path allowed by browser autoplay policy.
+      startBackgroundMusic(true);
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (AC) {
           if (!audioCtx) audioCtx = new AC();
           setupBgMusicAudioGraph();
-          if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+          if (audioCtx.state === "suspended") {
+            const resumeRequest = audioCtx.resume();
+            if (resumeRequest && typeof resumeRequest.catch === "function") {
+              resumeRequest.catch(() => {});
+            }
+          }
         }
       } catch (_) {}
-      // play() is invoked synchronously in the user-gesture handler,
-      // which is the reliable fallback when page-load autoplay is blocked.
-      startBackgroundMusic();
     }
 
     function bell(freq = 784, dur = 0.4, vol = 0.065) {
@@ -954,10 +965,11 @@
       } catch (_) {}
     }
 
-    // Attempt autoplay on load. If blocked, the first pointer/click gesture
-    // (especially "Buka Ceritanya") starts the same MP3 immediately.
-    startBackgroundMusic();
+    // Try audible autoplay on initial load. Most browsers block this until an
+    // explicit gesture; the first tap/click then starts the MP3 synchronously.
+    startBackgroundMusic(false);
     document.addEventListener("pointerdown", unlockAudio, { passive: true });
+    document.addEventListener("keydown", unlockAudio, { passive: true, once: true });
 
     /* GYRO & TILT ENGINE (AUTO-ENABLED + POINTER FALLBACK) */
     let gyroAttached = false, motionAttached = false, gyroHasReading = false;
@@ -1963,12 +1975,11 @@
             if (caught < TARGET_LIGHTS) {
               lamps[caught].classList.add("is-on");
               caught++;
-              bell(480 + caught * 38, 0.22, 0.055);
+              // Keep stage 01 silent apart from the background music so
+              // collection effects do not interrupt or compete with the soundtrack.
               if (caught === TARGET_LIGHTS) {
                 document.getElementById("next-1").disabled = false;
                 catchCompleteEl.classList.add("is-shown");
-                bell(880, 0.36, 0.065);
-                setTimeout(() => bell(1046.5, 0.44, 0.055), 110);
               }
             }
             continue;
